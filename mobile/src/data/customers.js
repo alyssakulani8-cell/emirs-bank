@@ -177,7 +177,21 @@ export function verifyCustomer(account, dob, email) {
 }
 
 export function authenticateUser(username, password) {
-  const user = SEED_USERS[username.toLowerCase()];
+  const id = String(username || '').trim().toLowerCase();
+  let key = id;
+  if (!SEED_USERS[key]) {
+    // Allow logging in with the customer's email, account number, or full name.
+    const match = CUSTOMER_DB.find(c =>
+      String(c.account) === id ||
+      String(c.email || '').toLowerCase() === id ||
+      String(c.name || '').toLowerCase() === id
+    );
+    if (match) {
+      const foundKey = Object.keys(SEED_USERS).find(k => SEED_USERS[k].account === match.account);
+      if (foundKey) key = foundKey;
+    }
+  }
+  const user = SEED_USERS[key];
   if (user && user.password === password) {
     const customer = getCustomerByAccount(user.account);
     return customer ? { user, customer } : null;

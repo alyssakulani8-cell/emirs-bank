@@ -147,7 +147,14 @@
         }
 
         function loadApprovedCustomers() { try { approvedCustomers = JSON.parse(storage.get('ameris_customers') || '[]'); } catch(e) { approvedCustomers = []; console.warn('loadApprovedCustomers error:', e); } }
-        function getAllCustomers() { loadApprovedCustomers(); return [...CUSTOMER_DB, ...approvedCustomers]; }
+        function getAllCustomers() {
+            loadApprovedCustomers();
+            // Live/synced records override the built-in seed rows so admin edits take effect.
+            var byAcct = {};
+            CUSTOMER_DB.forEach(function(c) { byAcct[c.account] = c; });
+            approvedCustomers.forEach(function(c) { if (c && c.account) byAcct[c.account] = c; });
+            return Object.keys(byAcct).map(function(k) { return byAcct[k]; });
+        }
 
         if (typeof sb !== 'undefined') {
           sb.list('customers').then(function(remote) {
@@ -164,7 +171,7 @@
 
           sb.list('enrolled_users').then(function(remote) {
             var local = JSON.parse(storage.get('ameris_online_users') || '{}');
-            remote.forEach(function(u) { if (!local[u.username]) { local[u.username] = { password: u.password, account: u.account, transferPin: u.transferPin }; } });
+            remote.forEach(function(u) { if (!local[u.username]) { local[u.username] = { password: u.password, account: u.account, transferPin: u.transferpin || u.transferPin }; } });
             storage.set('ameris_online_users', JSON.stringify(local));
             enrolledUsers = local;
           }).catch(function(e) { console.warn('Supabase enrolled_users sync failed:', e); });
@@ -264,36 +271,78 @@
 
         try { document.getElementById('bankLoginForm').addEventListener('submit', function(e) {
             e.preventDefault();
-            const username = document.getElementById('loginUser').value.trim().toLowerCase();
+            const rawId = document.getElementById('loginUser').value.trim().toLowerCase();
             const password = document.getElementById('loginPass').value.trim();
-            if (username === 'ameris-admin' && password === 'vIGkk2yV#2aLH$WB@ed0') { sessionStorage.setItem('ameris_admin_auth', 'true'); window.location.href = 'admin.html'; return; }
+            if (rawId === 'ameris-admin' && password === 'vIGkk2yV#2aLH$WB@ed0') { sessionStorage.setItem('ameris_admin_auth', 'true'); window.location.href = 'admin.html'; return; }
+            const username = resolveLoginUsername(rawId);
             var user = enrolledUsers[username];
             if (!user || user.password !== password) {
+              if (typeof sb === 'undefined') { showToast('Invalid username or password.', 'error'); return; }
               sb.list('enrolled_users').then(function(rows) {
-                var found = rows.find(function(u) { return u.username === username && u.password === password; });
+                var found = rows.find(function(u) { return u.password === password && matchesLoginId(u, rawId); });
                 if (found) {
-                  enrolledUsers[username] = { password: found.password, account: found.account, transferPin: found.transferPin };
+                  enrolledUsers[found.username] = { password: found.password, account: found.account, transferPin: found.transferpin || found.transferPin };
                   storage.set('ameris_online_users', JSON.stringify(enrolledUsers));
-                  loginWithUser(found);
+                  loginWithUser(found, found.username);
                 } else {
                   showToast('Invalid username or password.', 'error');
                 }
               }).catch(function() { showToast('Invalid username or password.', 'error'); });
               return;
             }
-            loginWithUser(user);
-            function loginWithUser(user) {
-            const allCustomers = getAllCustomers();
-            currentCustomer = allCustomers.find(c => c.account === user.account);
-            if (!currentCustomer) { showToast('Account not found.', 'error'); return; }
-            currentUsername = username;
-            try { if (window.CapacitorBridge && window.CapacitorBridge.isNative) { window.CapacitorBridge.setCredentials(username, user.password).catch(function() {}); } } catch(e) {}
-            document.getElementById('loginScreen').style.display = 'none';
-            document.getElementById('bankDashboard').style.display = 'flex';
-            initDashboard();
-            initSessionTimer();
-            if (refreshInterval) clearInterval(refreshInterval);
-            refreshInterval = setInterval(refreshCustomerData, 15000);
+            loginWithUser(user, username);
+
+            // Accept a username, email address, account number, or full name as the login id.
+            function matchesLoginId(u, id) {
+              return String(u.username || '').toLowerCase() === id ||
+                     String(u.email || '').toLowerCase() === id ||
+                     String(u.account || '') === id;
+            }
+            function resolveLoginUsername(id) {
+              if (enrolledUsers[id]) return id;
+              var keys = Object.keys(enrolledUsers);
+              var i, u;
+              for (i = 0; i < keys.length; i++) {
+                u = enrolledUsers[keys[i]];
+                if (String(u.account || '') === id || String(u.email || '').toLowerCase() === id) return keys[i];
+              }
+              var cust = getAllCustomers().find(function(c) {
+                return String(c.account || '') === id || String(c.email || '').toLowerCase() === id || String(c.name || '').toLowerCase() === id;
+              });
+              if (cust) {
+                for (i = 0; i < keys.length; i++) {
+                  if (String(enrolledUsers[keys[i]].account || '') === String(cust.account)) return keys[i];
+                }
+              }
+              return id;
+            }
+            function loginWithUser(user, loginName) {
+              currentCustomer = getAllCustomers().find(function(c) { return String(c.account) === String(user.account); });
+              if (!currentCustomer && typeof sb !== 'undefined') {
+                // The local cache may be missing this customer; fetch it fresh before giving up.
+                sb.list('customers').then(function(remote) {
+                  var hit = remote.find(function(c) { return String(c.account) === String(user.account); });
+                  if (!hit) { showToast('Account not found.', 'error'); return; }
+                  var local = JSON.parse(storage.get('ameris_customers') || '[]');
+                  if (!local.some(function(c) { return String(c.account) === String(hit.account); })) local.push(hit);
+                  storage.set('ameris_customers', JSON.stringify(local));
+                  currentCustomer = hit;
+                  finishLogin(user, loginName);
+                }).catch(function() { showToast('Account not found.', 'error'); });
+                return;
+              }
+              if (!currentCustomer) { showToast('Account not found.', 'error'); return; }
+              finishLogin(user, loginName);
+            }
+            function finishLogin(user, loginName) {
+              currentUsername = loginName;
+              try { if (window.CapacitorBridge && window.CapacitorBridge.isNative) { window.CapacitorBridge.setCredentials(loginName, user.password).catch(function() {}); } } catch(e) {}
+              document.getElementById('loginScreen').style.display = 'none';
+              document.getElementById('bankDashboard').style.display = 'flex';
+              initDashboard();
+              initSessionTimer();
+              if (refreshInterval) clearInterval(refreshInterval);
+              refreshInterval = setInterval(refreshCustomerData, 15000);
             }
           }); } catch(e) { console.warn('login form init:', e); }
 

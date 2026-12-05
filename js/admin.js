@@ -98,6 +98,16 @@
     { timestamp: '2026-05-26 10:00:12', user: 'Super Admin', action: 'Settings', details: 'Updated system security settings', ip: '192.168.1.100' }
   ];
 
+  try {
+    var savedAudit = JSON.parse(storage.get('ameris_admin_audit') || '[]');
+    SAMPLE_AUDIT = savedAudit.concat(SAMPLE_AUDIT);
+  } catch(e) { console.warn('audit load failed:', e); }
+
+  function recordAudit(action, details) {
+    SAMPLE_AUDIT.unshift({ timestamp: new Date().toISOString().slice(0, 19).replace('T', ' '), user: 'Admin', action: action, details: details, ip: 'localhost' });
+    try { storage.set('ameris_admin_audit', JSON.stringify(SAMPLE_AUDIT)); } catch(e) {}
+  }
+
   function initTheme() {
     var btn = document.getElementById('themeToggle');
     if (!btn) return;
@@ -789,6 +799,8 @@
           '<div class="detail-row"><span class="detail-label">Approved On</span><span class="detail-value">' + new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) + '</span></div>' +
           '<div class="detail-actions" style="display:flex;gap:10px;margin-top:20px;padding-top:20px;border-top:1px solid var(--border);flex-wrap:wrap">' +
           (foundUser ? '<button class="btn btn-primary btn-sm" onclick="resetCustomerPassword(\'' + foundUser.replace(/'/g, "\\'") + '\')"><i class="fas fa-key"></i> Reset Password</button>' : '') +
+          '<button class="btn btn-primary btn-sm" onclick="showAddUser(\'' + accountNum.replace(/'/g, "\\'") + '\')"><i class="fas fa-edit"></i> Edit / Adjust Balance</button>' +
+          '<button class="btn btn-outline btn-sm" onclick="seedDemoTransactions(\'' + accountNum.replace(/'/g, "\\'") + '\')"><i class="fas fa-history"></i> Seed Demo History</button>' +
           '<button class="btn btn-outline btn-sm" onclick="viewCustomerDashboard(\'' + accountNum.replace(/'/g, "\\'") + '\',\'' + name.replace(/'/g, "\\'") + '\')"><i class="fas fa-external-link-alt"></i> View Dashboard</button>' +
           '</div>';
       }
@@ -796,79 +808,240 @@
     });
   };
 
+  function getLocalCustomers() {
+    try { return JSON.parse(storage.get('ameris_customers') || '[]'); } catch(e) { return []; }
+  }
+  function setLocalCustomers(list) { storage.set('ameris_customers', JSON.stringify(list)); }
+
+  function findCustomerByAccount(account, cb) {
+    var local = getLocalCustomers();
+    var hit = local.find(function(c) { return String(c.account) === String(account); });
+    if (hit) { cb(hit); return; }
+    if (typeof sb === 'undefined') { cb(null); return; }
+    sb.list('customers').then(function(rows) {
+      var r = rows.find(function(c) { return String(c.account) === String(account); });
+      if (r) {
+        var l = getLocalCustomers();
+        if (!l.some(function(c) { return String(c.account) === String(r.account); })) l.push(r);
+        setLocalCustomers(l);
+      }
+      cb(r || null);
+    }).catch(function() { cb(null); });
+  }
+
+  function persistCustomer(customer, cb) {
+    var local = getLocalCustomers();
+    var idx = local.findIndex(function(c) { return String(c.account) === String(customer.account); });
+    if (idx === -1) local.push(customer); else local[idx] = customer;
+    setLocalCustomers(local);
+    if (typeof sb === 'undefined') { if (cb) cb(true); return; }
+    sb.update('customers', 'account', customer.account, customer).then(function(row) {
+      return row ? row : sb.insert('customers', customer);
+    }).then(function() { if (cb) cb(true); })
+      .catch(function(e) { console.warn('Supabase customer save failed:', e); if (cb) cb(false); });
+  }
+
+  function initialsOf(name) {
+    return String(name || '').split(/\s+/).filter(Boolean).map(function(p) { return p[0]; }).join('').slice(0, 2).toUpperCase();
+  }
+
   window.showAddUser = function(key) {
     var modal = document.getElementById('userFormModal');
     if (!modal) {
       modal = document.createElement('div');
       modal.className = 'modal-overlay';
       modal.id = 'userFormModal';
-      modal.innerHTML = '<div class="modal" style="max-width:480px"><div class="modal-header"><h3 id="userFormTitle">Add User</h3><button class="modal-close" onclick="closeModal(\'userFormModal\')">&times;</button></div><div class="modal-body" id="userFormBody">' +
+      modal.innerHTML = '<div class="modal" style="max-width:520px"><div class="modal-header"><h3 id="userFormTitle">Add User</h3><button class="modal-close" onclick="closeModal(\'userFormModal\')">&times;</button></div><div class="modal-body" id="userFormBody">' +
         '<div class="form-group"><label>Name</label><input type="text" id="uf-name" class="form-input"></div>' +
         '<div class="form-group"><label>Email</label><input type="email" id="uf-email" class="form-input"></div>' +
         '<div class="form-group"><label>Account Number</label><input type="text" id="uf-account" class="form-input"></div>' +
-        '<div class="form-group"><label>Balance</label><input type="number" id="uf-balance" class="form-input" step="0.01"></div>' +
-        '<div class="form-group"><label>Status</label><select id="uf-status" class="form-input"><option value="active">Active</option><option value="frozen">Frozen</option><option value="suspended">Suspended</option></select></div>' +
+        '<div class="form-group"><label>Date of Birth</label><input type="date" id="uf-dob" class="form-input"></div>' +
+        '<div class="form-group"><label>Status</label><select id="uf-status" class="form-input"><option value="active">Active</option><option value="frozen">Frozen</option><option value="suspended">Suspended</option><option value="restricted">Restricted</option></select></div>' +
+        '<div class="form-group"><label>Balance Adjustment (optional)</label><input type="number" id="uf-adjust" class="form-input" step="0.01" placeholder="e.g. 500 to add, -250 to remove"><small style="color:var(--text-secondary)">Current balance: <span id="uf-current-balance">$0.00</span></small></div>' +
+        '<div class="form-group"><label>Adjustment Reason</label><input type="text" id="uf-reason" class="form-input" placeholder="Recorded on the transaction"></div>' +
         '</div><div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-ghost" onclick="closeModal(\'userFormModal\')">Cancel</button><button class="btn btn-primary" id="userFormSubmit">Save</button></div></div>';
       document.body.appendChild(modal);
       modal.addEventListener('click', function(e) { if (e.target === this) this.classList.remove('active'); });
     }
     var title = document.getElementById('userFormTitle');
     var submitBtn = document.getElementById('userFormSubmit');
-    if (key) {
-      var existing = SAMPLE_USERS.find(function(u) { return u.account === key; });
-      if (existing) {
-        document.getElementById('uf-name').value = existing.name;
-        document.getElementById('uf-email').value = existing.email;
-        document.getElementById('uf-account').value = existing.account;
-        document.getElementById('uf-balance').value = existing.balance;
-        document.getElementById('uf-status').value = existing.status;
-        title.textContent = 'Edit User';
-        submitBtn.onclick = function() {
-          var idx = SAMPLE_USERS.findIndex(function(u) { return u.account === key; });
-          if (idx !== -1) {
-            SAMPLE_USERS[idx] = {
-              name: document.getElementById('uf-name').value,
-              email: document.getElementById('uf-email').value,
-              account: document.getElementById('uf-account').value,
-              balance: parseFloat(document.getElementById('uf-balance').value) || 0,
-              status: document.getElementById('uf-status').value
-            };
-            closeModal('userFormModal');
-            renderUsers();
-            showToast('User updated', 'success');
-          }
+
+    function fill(cust) {
+      var sample = (!cust && key) ? SAMPLE_USERS.find(function(u) { return u.account === key; }) : null;
+      var src = cust || sample;
+      var acc0 = (src && src.accounts && src.accounts[0]) ? src.accounts[0] : null;
+      var bal = acc0 ? (parseFloat(acc0.balance) || 0) : (src && typeof src.balance === 'number' ? src.balance : 0);
+      document.getElementById('uf-name').value = src ? (src.name || '') : '';
+      document.getElementById('uf-email').value = src ? (src.email || '') : '';
+      document.getElementById('uf-account').value = src ? (src.account || (acc0 && acc0.number) || '') : '';
+      document.getElementById('uf-dob').value = src ? (src.dob || '') : '';
+      document.getElementById('uf-status').value = src ? (src.status || 'active') : 'active';
+      document.getElementById('uf-adjust').value = '';
+      document.getElementById('uf-reason').value = '';
+      document.getElementById('uf-current-balance').textContent = '$' + bal.toLocaleString(undefined, { minimumFractionDigits: 2 });
+      title.textContent = key ? 'Edit User' : 'Add User';
+      submitBtn.onclick = function() { save(cust); };
+    }
+
+    function save(original) {
+      var name = document.getElementById('uf-name').value.trim();
+      var email = document.getElementById('uf-email').value.trim();
+      var account = document.getElementById('uf-account').value.trim();
+      var dob = document.getElementById('uf-dob').value;
+      var status = document.getElementById('uf-status').value;
+      var adjust = parseFloat(document.getElementById('uf-adjust').value);
+      var reason = document.getElementById('uf-reason').value.trim();
+      if (!name || !account) { showToast('Name and account number are required', 'error'); return; }
+
+      var customer;
+      if (original) {
+        customer = JSON.parse(JSON.stringify(original));
+      } else {
+        var sample = key ? SAMPLE_USERS.find(function(u) { return u.account === key; }) : null;
+        var startBal = sample ? (parseFloat(sample.balance) || 0) : 0;
+        customer = {
+          name: name, email: email, account: account, dob: dob,
+          status: status, initials: initialsOf(name),
+          accounts: [{ id: 'a' + Date.now().toString(36), type: 'Checking', number: account, balance: startBal }],
+          transactions: []
         };
       }
-    } else {
-      document.getElementById('uf-name').value = '';
-      document.getElementById('uf-email').value = '';
-      document.getElementById('uf-account').value = '';
-      document.getElementById('uf-balance').value = '';
-      document.getElementById('uf-status').value = 'active';
-      title.textContent = 'Add User';
-      submitBtn.onclick = function() {
-        SAMPLE_USERS.push({
-          name: document.getElementById('uf-name').value,
-          email: document.getElementById('uf-email').value,
-          account: document.getElementById('uf-account').value,
-          balance: parseFloat(document.getElementById('uf-balance').value) || 0,
-          status: document.getElementById('uf-status').value
+      customer.name = name;
+      customer.email = email;
+      customer.account = account;
+      customer.dob = dob || customer.dob;
+      customer.status = status;
+      customer.initials = customer.initials || initialsOf(name);
+      customer.accounts = customer.accounts || [];
+      if (!customer.accounts.length) customer.accounts.push({ id: 'a' + Date.now().toString(36), type: 'Checking', number: account, balance: 0 });
+      if (customer.accounts[0]) customer.accounts[0].number = account;
+
+      if (!isNaN(adjust) && adjust !== 0) {
+        var acct = customer.accounts[0];
+        acct.balance = Math.round(((parseFloat(acct.balance) || 0) + adjust) * 100) / 100;
+        customer.transactions = customer.transactions || [];
+        customer.transactions.unshift({
+          desc: adjust > 0 ? 'Account credit adjustment' : 'Account debit adjustment',
+          type: adjust > 0 ? 'credit' : 'debit',
+          amount: Math.abs(adjust),
+          date: new Date().toISOString().slice(0, 10),
+          icon: adjust > 0 ? 'in' : 'out',
+          senderName: adjust > 0 ? 'Ameris Global' : name,
+          senderAccount: adjust > 0 ? 'AMERIS-GLOBAL' : account,
+          receiverName: adjust > 0 ? name : 'Ameris Global',
+          receiverAccount: adjust > 0 ? account : 'AMERIS-GLOBAL',
+          purpose: reason || 'Admin balance adjustment',
+          reference: 'ADJ-' + Date.now().toString(36).toUpperCase(),
+          status: 'completed',
+          timestamp: new Date().toISOString()
         });
+      }
+
+      persistCustomer(customer, function(ok) {
+        showToast(ok ? 'User saved' : 'Saved locally; cloud sync failed', ok ? 'success' : 'warning');
+        recordAudit(key ? 'Update' : 'Create', (key ? 'Updated ' : 'Created ') + name + ' (' + account + ')' + (!isNaN(adjust) && adjust !== 0 ? ' balance ' + (adjust > 0 ? '+' : '') + adjust : ''));
         closeModal('userFormModal');
         renderUsers();
-        showToast('User added', 'success');
-      };
+      });
     }
+
+    if (key) findCustomerByAccount(key, fill);
+    else fill(null);
     modal.classList.add('active');
   };
 
   window.deleteUser = function(key) {
     if (!confirm('Are you sure you want to delete this user?')) return;
-    var idx = SAMPLE_USERS.findIndex(function(u) { return u.account === key; });
-    if (idx === -1) { showToast('User not found', 'error'); return; }
-    SAMPLE_USERS.splice(idx, 1);
+    var sampleIdx = SAMPLE_USERS.findIndex(function(u) { return u.account === key; });
+    if (sampleIdx !== -1) SAMPLE_USERS.splice(sampleIdx, 1);
+    setLocalCustomers(getLocalCustomers().filter(function(c) { return String(c.account) !== String(key); }));
+    if (typeof sb !== 'undefined') {
+      sb.delete('customers', 'account', key).catch(function(e) { console.warn('Supabase customer delete failed:', e); });
+    }
+    recordAudit('Delete', 'Deleted customer account ' + key);
     renderUsers();
     showToast('User deleted', 'success');
+  };
+
+  var DEMO_VENDORS = [
+    ['Whole Foods Market', '7001839256', 'Grocery Purchase'],
+    ['Starbucks', '3009571284', 'Coffee Purchase'],
+    ['Shell Gas Station', '8807965132', 'Fuel Purchase'],
+    ['Uber', '6612004471', 'Rideshare'],
+    ['Amazon.com', 'AMZ-US', 'Online Shopping'],
+    ['Target Stores', '4411837256', 'Retail Purchase'],
+    ['Georgia Power', '5502783491', 'Electric Bill'],
+    ['Comcast Internet', '7704551212', 'Internet Bill'],
+    ['Netflix Inc', 'NFLX-USA', 'Monthly Subscription'],
+    ['Spotify AB', 'SPOT-SE', 'Music Subscription'],
+    ['Chipotle', '3304881200', 'Dining'],
+    ['CVS Pharmacy', '4400552121', 'Pharmacy Purchase'],
+    ['State Farm Insurance', '8800123456', 'Insurance Payment'],
+    ['Costco Wholesale', '5500991122', 'Wholesale Purchase']
+  ];
+
+  function makeDemoTxn(name, account, desc, type, amount, y, m, d, senderName, senderAccount, purpose) {
+    var dt = new Date(y, m - 1, d, 9 + Math.floor(Math.random() * 9), Math.floor(Math.random() * 60));
+    var isCredit = type === 'credit';
+    return {
+      desc: desc, type: type, amount: amount,
+      date: dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+      icon: isCredit ? 'in' : 'out',
+      senderName: isCredit ? senderName : name,
+      senderAccount: isCredit ? senderAccount : account,
+      receiverName: isCredit ? name : senderName,
+      receiverAccount: isCredit ? account : senderAccount,
+      purpose: purpose,
+      reference: 'TXN-' + Math.random().toString(36).slice(2, 8).toUpperCase(),
+      status: 'completed',
+      timestamp: dt.toISOString(),
+      _seeded: true
+    };
+  }
+
+  function generateDemoHistory(name, account, months) {
+    var out = [];
+    var now = new Date();
+    for (var m = 0; m < months; m++) {
+      var y = now.getFullYear(), mo = now.getMonth() - m;
+      while (mo < 0) { mo += 12; y -= 1; }
+      var daysInMonth = new Date(y, mo + 1, 0).getDate();
+      var maxDay = (m === 0) ? now.getDate() : daysInMonth;
+      if (maxDay >= 1) out.push(makeDemoTxn(name, account, 'Salary Deposit', 'credit', 2400 + Math.round(Math.random() * 600), y, mo + 1, 1, 'Ameris Global Payroll', 'AMERIS-PAYROLL', 'Monthly Salary'));
+      if (maxDay >= 15) out.push(makeDemoTxn(name, account, 'Salary Deposit', 'credit', 2400 + Math.round(Math.random() * 600), y, mo + 1, 15, 'Ameris Global Payroll', 'AMERIS-PAYROLL', 'Monthly Salary'));
+      var count = 6 + Math.floor(Math.random() * 6);
+      for (var i = 0; i < count; i++) {
+        var v = DEMO_VENDORS[Math.floor(Math.random() * DEMO_VENDORS.length)];
+        var amt = Math.round((8 + Math.random() * 220) * 100) / 100;
+        var day = 2 + Math.floor(Math.random() * Math.max(1, maxDay - 2));
+        if (day > maxDay) day = maxDay;
+        out.push(makeDemoTxn(name, account, v[0], 'debit', amt, y, mo + 1, day, v[0], v[1], v[2]));
+      }
+      if (m % 2 === 0) {
+        var intDay = Math.min(28, daysInMonth, maxDay);
+        if (intDay >= 1) out.push(makeDemoTxn(name, account, 'Interest Payment', 'credit', Math.round((5 + Math.random() * 40) * 100) / 100, y, mo + 1, intDay, 'Ameris Global', 'AMERIS-GLOBAL-INT', 'Savings Interest'));
+      }
+    }
+    out.sort(function(a, b) { return new Date(b.timestamp) - new Date(a.timestamp); });
+    return out;
+  }
+
+  window.seedDemoTransactions = function(account) {
+    findCustomerByAccount(account, function(cust) {
+      if (!cust) { showToast('Customer not found', 'error'); return; }
+      var months = parseInt(prompt('How many months of demo transaction history should be generated?', '6'), 10);
+      if (!months || months < 1) return;
+      if (months > 24) months = 24;
+      var name = cust.name || 'Customer';
+      var acctNum = (cust.accounts && cust.accounts[0] && cust.accounts[0].number) || cust.account;
+      var generated = generateDemoHistory(name, acctNum, months);
+      cust.transactions = generated.concat(cust.transactions || []);
+      persistCustomer(cust, function(ok) {
+        showToast(ok ? ('Seeded ' + generated.length + ' demo transactions') : 'Saved locally; cloud sync failed', ok ? 'success' : 'warning');
+        recordAudit('Seed', 'Generated ' + generated.length + ' demo transactions for ' + name + ' (' + account + ')');
+        renderUsers();
+      });
+    });
   };
 
   window.resetCustomerPassword = function(username) {

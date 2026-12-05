@@ -179,18 +179,29 @@
 
         function refreshCustomerData() {
             if (!currentCustomer || !currentUsername) return;
-            const customers = JSON.parse(storage.get('ameris_customers') || '[]');
-            const fresh = customers.find(c => c.account === currentCustomer.account);
-            if (fresh) {
-                currentCustomer.accounts = fresh.accounts;
-                currentCustomer.transactions = fresh.transactions;
+            function apply(fresh) {
+                if (!fresh) return;
+                if (fresh.accounts) currentCustomer.accounts = fresh.accounts;
+                if (fresh.transactions) currentCustomer.transactions = fresh.transactions;
             }
-            renderAccounts();
-            renderRecentTxns();
-            renderFullTxns();
-            populateTransferAccounts();
-            renderInsights();
-            renderStatements();
+            function rerender() {
+                renderAccounts(); renderRecentTxns(); renderFullTxns();
+                populateTransferAccounts(); renderInsights(); renderStatements();
+            }
+            var localCustomers = JSON.parse(storage.get('ameris_customers') || '[]');
+            apply(localCustomers.find(function(c) { return c.account === currentCustomer.account; }));
+            rerender();
+            if (typeof sb !== 'undefined') {
+                sb.getById('customers', 'account', currentCustomer.account).then(function(remote) {
+                    if (!remote) return;
+                    var local = JSON.parse(storage.get('ameris_customers') || '[]');
+                    var idx = local.findIndex(function(c) { return c.account === remote.account; });
+                    if (idx === -1) local.push(remote); else local[idx] = remote;
+                    storage.set('ameris_customers', JSON.stringify(local));
+                    apply(remote);
+                    rerender();
+                }).catch(function() {});
+            }
         }
 
         window.verifyIdentity = function verifyIdentity() {
@@ -731,6 +742,7 @@
 
         function txnSortValue(t) {
             if (t._ts) return t._ts;
+            if (t.timestamp) { const tstamp = new Date(t.timestamp).getTime(); if (!isNaN(tstamp)) return tstamp; }
             const d = t.date;
             const now = Date.now(), day = 86400000;
             if (/^\d{4}-\d{2}-\d{2}/.test(d)) return new Date(d + 'T00:00:00').getTime();

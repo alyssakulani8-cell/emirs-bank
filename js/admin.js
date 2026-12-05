@@ -798,16 +798,27 @@
           (foundUser ? '<div class="detail-row"><span class="detail-label">Online Banking</span><span class="detail-value" style="color:var(--success)"><i class="fas fa-check-circle"></i> Username: ' + foundUser + '</span></div>' : '<div class="detail-row"><span class="detail-label">Online Banking</span><span class="detail-value" style="color:var(--text-secondary)">Not enrolled</span></div>') +
           '<div class="detail-row"><span class="detail-label">Approved On</span><span class="detail-value">' + new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) + '</span></div>' +
           '<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px">' +
-            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>Transactions</strong><span style="color:var(--text-secondary);font-size:0.8rem">' + ((raw.transactions && raw.transactions.length) || 0) + ' total</span></div>' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
+              '<strong>Transactions</strong>' +
+              '<div style="display:flex;gap:8px;align-items:center"><span style="color:var(--text-secondary);font-size:0.8rem">' + ((raw.transactions && raw.transactions.length) || 0) + ' total</span>' +
+              '<button class="btn btn-primary btn-sm" onclick="openTransactionForm(\'' + accountNum.replace(/'/g, "\\'") + '\', null)"><i class="fas fa-plus"></i> Add</button></div>' +
+            '</div>' +
             '<div class="table-responsive" style="max-height:260px;overflow:auto">' +
               '<table class="data-table"><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th></th></tr></thead><tbody>' +
-              ((raw.transactions && raw.transactions.length) ? raw.transactions.slice(0, 100).map(function(t, i) {
-                var amt = parseFloat(t.amount) || 0;
-                var isCredit = t.type === 'credit';
-                return '<tr><td style="white-space:nowrap">' + (t.date || '') + '</td><td>' + (t.desc || '') + '</td>' +
-                  '<td style="color:' + (isCredit ? 'var(--success)' : 'var(--error)') + ';white-space:nowrap">' + (isCredit ? '+' : '-') + '$' + amt.toLocaleString(undefined, {minimumFractionDigits:2}) + '</td>' +
-                  '<td><button class="btn btn-sm btn-ghost" title="Delete transaction" onclick="deleteCustomerTransaction(\'' + accountNum.replace(/'/g, "\\'") + '\',' + i + ')"><i class="fas fa-trash"></i></button></td></tr>';
-              }).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--text-secondary)">No transactions</td></tr>') +
+              (function() {
+                var list = (raw.transactions || []).map(function(t, i) { return { t: t, i: i }; });
+                list.sort(function(a, b) { return txnTime(b.t) - txnTime(a.t); });
+                if (!list.length) return '<tr><td colspan="4" style="text-align:center;color:var(--text-secondary)">No transactions</td></tr>';
+                return list.slice(0, 100).map(function(item) {
+                  var t = item.t, i = item.i;
+                  var amt = parseFloat(t.amount) || 0;
+                  var isCredit = t.type === 'credit';
+                  return '<tr><td style="white-space:nowrap">' + (t.date || '') + '</td><td>' + (t.desc || '') + '</td>' +
+                    '<td style="color:' + (isCredit ? 'var(--success)' : 'var(--error)') + ';white-space:nowrap">' + (isCredit ? '+' : '-') + '$' + amt.toLocaleString(undefined, {minimumFractionDigits:2}) + '</td>' +
+                    '<td style="white-space:nowrap"><button class="btn btn-sm btn-ghost" title="Edit date/time" onclick="openTransactionForm(\'' + accountNum.replace(/'/g, "\\'") + '\',' + i + ')"><i class="fas fa-edit"></i></button>' +
+                    '<button class="btn btn-sm btn-ghost" title="Delete transaction" onclick="deleteCustomerTransaction(\'' + accountNum.replace(/'/g, "\\'") + '\',' + i + ')"><i class="fas fa-trash"></i></button></td></tr>';
+                }).join('');
+              })() +
               '</tbody></table></div></div>' +
           '<div class="detail-actions" style="display:flex;gap:10px;margin-top:20px;padding-top:20px;border-top:1px solid var(--border);flex-wrap:wrap">' +
           (foundUser ? '<button class="btn btn-primary btn-sm" onclick="resetCustomerPassword(\'' + foundUser.replace(/'/g, "\\'") + '\')"><i class="fas fa-key"></i> Reset Password</button>' : '') +
@@ -840,6 +851,109 @@
         viewCustomerDetail(account);
         renderUsers();
       });
+    });
+  };
+
+  function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+  function txnTime(t) {
+    if (!t) return 0;
+    if (t.timestamp) { var ts = new Date(t.timestamp).getTime(); if (!isNaN(ts)) return ts; }
+    if (t.date) { var d = new Date(t.date); if (!isNaN(d.getTime())) return d.getTime(); }
+    return 0;
+  }
+  function ymdLocal(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function hmLocal(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+
+  window.openTransactionForm = function(account, index) {
+    findCustomerByAccount(account, function(cust) {
+      if (!cust) { showToast('Customer not found', 'error'); return; }
+      var editing = (index !== null && index !== undefined && cust.transactions && cust.transactions[index]);
+      var t = editing ? cust.transactions[index] : null;
+      var modal = document.getElementById('txnFormModal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.className = 'modal-overlay';
+        modal.id = 'txnFormModal';
+        modal.innerHTML = '<div class="modal" style="max-width:480px"><div class="modal-header"><h3 id="txnFormTitle">Add Transaction</h3><button class="modal-close" onclick="closeModal(\'txnFormModal\')">&times;</button></div><div class="modal-body">' +
+          '<div class="form-group"><label>Description</label><input type="text" id="tf-desc" class="form-input" placeholder="e.g. Initial Deposit"></div>' +
+          '<div class="form-group"><label>Type</label><select id="tf-type" class="form-input"><option value="credit">Credit / Deposit</option><option value="debit">Debit / Withdrawal</option></select></div>' +
+          '<div class="form-group"><label>Amount</label><input type="number" id="tf-amount" class="form-input" step="0.01" min="0"></div>' +
+          '<div class="form-group"><label>Date</label><input type="date" id="tf-date" class="form-input"></div>' +
+          '<div class="form-group"><label>Time</label><input type="time" id="tf-time" class="form-input"></div>' +
+          '<div class="form-group"><label>Purpose / Note</label><input type="text" id="tf-purpose" class="form-input" placeholder="Optional"></div>' +
+          '<label style="display:flex;gap:8px;align-items:center;font-size:0.85rem;color:var(--text-secondary)"><input type="checkbox" id="tf-update-balance" checked> Update account balance</label>' +
+          '</div><div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-ghost" onclick="closeModal(\'txnFormModal\')">Cancel</button><button class="btn btn-primary" id="txnFormSubmit">Save</button></div></div>';
+        document.body.appendChild(modal);
+        modal.addEventListener('click', function(e) { if (e.target === this) this.classList.remove('active'); });
+      }
+      var when = new Date();
+      if (t) {
+        if (t.timestamp) { var tsd = new Date(t.timestamp); if (!isNaN(tsd.getTime())) when = tsd; }
+        else if (t.date) { var dd = new Date(t.date); if (!isNaN(dd.getTime())) when = dd; }
+      }
+      document.getElementById('txnFormTitle').textContent = editing ? 'Edit Transaction' : 'Add Transaction';
+      document.getElementById('tf-desc').value = t ? (t.desc || '') : '';
+      document.getElementById('tf-type').value = t ? (t.type === 'credit' ? 'credit' : 'debit') : 'credit';
+      document.getElementById('tf-amount').value = t ? (parseFloat(t.amount) || 0) : '';
+      document.getElementById('tf-date').value = ymdLocal(when);
+      document.getElementById('tf-time').value = hmLocal(when);
+      document.getElementById('tf-purpose').value = t ? (t.purpose || '') : '';
+      document.getElementById('tf-update-balance').checked = true;
+
+      document.getElementById('txnFormSubmit').onclick = function() {
+        var desc = document.getElementById('tf-desc').value.trim();
+        var type = document.getElementById('tf-type').value;
+        var amount = parseFloat(document.getElementById('tf-amount').value);
+        var dstr = document.getElementById('tf-date').value;
+        var tstr = document.getElementById('tf-time').value || '12:00';
+        var purpose = document.getElementById('tf-purpose').value.trim();
+        var updateBal = document.getElementById('tf-update-balance').checked;
+        if (!desc) { showToast('Description is required', 'error'); return; }
+        if (!amount || amount <= 0 || isNaN(amount)) { showToast('Enter a valid amount', 'error'); return; }
+        if (!dstr) { showToast('Date is required', 'error'); return; }
+        var dt = new Date(dstr + 'T' + tstr + ':00');
+        if (isNaN(dt.getTime())) { showToast('Invalid date/time', 'error'); return; }
+        var isCredit = type === 'credit';
+        var display = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + ' ' + dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+        var ref = t && t.reference ? t.reference : ('TXN-' + Date.now().toString(36).toUpperCase());
+        var newTxn = {
+          desc: desc, type: type, amount: amount, date: display,
+          icon: isCredit ? 'in' : 'out',
+          senderName: isCredit ? 'Ameris Global' : (cust.name || 'Customer'),
+          senderAccount: isCredit ? 'AMERIS-GLOBAL' : account,
+          receiverName: isCredit ? (cust.name || 'Customer') : 'Ameris Global',
+          receiverAccount: isCredit ? account : 'AMERIS-GLOBAL',
+          purpose: purpose || desc,
+          reference: ref,
+          status: 'completed',
+          timestamp: dt.toISOString()
+        };
+        if (t && t._seeded) newTxn._seeded = true;
+
+        var acct = cust.accounts && cust.accounts[0];
+        if (acct && updateBal) {
+          var bal = parseFloat(acct.balance) || 0;
+          if (t) {
+            var oldEffect = t.type === 'credit' ? (parseFloat(t.amount) || 0) : -(parseFloat(t.amount) || 0);
+            var newEffect = isCredit ? amount : -amount;
+            bal = bal - oldEffect + newEffect;
+          } else {
+            bal = bal + (isCredit ? amount : -amount);
+          }
+          acct.balance = Math.round(bal * 100) / 100;
+        }
+
+        cust.transactions = cust.transactions || [];
+        if (t) cust.transactions[index] = newTxn; else cust.transactions.push(newTxn);
+        persistCustomer(cust, function(ok) {
+          showToast(ok ? (t ? 'Transaction updated' : 'Transaction added') : 'Saved locally; cloud sync failed', ok ? 'success' : 'warning');
+          recordAudit(t ? 'Update' : 'Create', (t ? 'Edited' : 'Added') + ' transaction "' + desc + '" $' + amount.toFixed(2) + ' on ' + account + ' (' + display + ')');
+          closeModal('txnFormModal');
+          viewCustomerDetail(account);
+          renderUsers();
+        });
+      };
+      modal.classList.add('active');
     });
   };
 

@@ -797,6 +797,18 @@
           (raw.accounts && raw.accounts.length > 1 ? '<div class="detail-row"><span class="detail-label">Other Accounts</span><span class="detail-value">' + raw.accounts.slice(1).map(function(a) { return a.number + ' ($' + (parseFloat(a.balance) || 0).toLocaleString() + ')'; }).join(', ') + '</span></div>' : '') +
           (foundUser ? '<div class="detail-row"><span class="detail-label">Online Banking</span><span class="detail-value" style="color:var(--success)"><i class="fas fa-check-circle"></i> Username: ' + foundUser + '</span></div>' : '<div class="detail-row"><span class="detail-label">Online Banking</span><span class="detail-value" style="color:var(--text-secondary)">Not enrolled</span></div>') +
           '<div class="detail-row"><span class="detail-label">Approved On</span><span class="detail-value">' + new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) + '</span></div>' +
+          '<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>Transactions</strong><span style="color:var(--text-secondary);font-size:0.8rem">' + ((raw.transactions && raw.transactions.length) || 0) + ' total</span></div>' +
+            '<div class="table-responsive" style="max-height:260px;overflow:auto">' +
+              '<table class="data-table"><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th></th></tr></thead><tbody>' +
+              ((raw.transactions && raw.transactions.length) ? raw.transactions.slice(0, 100).map(function(t, i) {
+                var amt = parseFloat(t.amount) || 0;
+                var isCredit = t.type === 'credit';
+                return '<tr><td style="white-space:nowrap">' + (t.date || '') + '</td><td>' + (t.desc || '') + '</td>' +
+                  '<td style="color:' + (isCredit ? 'var(--success)' : 'var(--error)') + ';white-space:nowrap">' + (isCredit ? '+' : '-') + '$' + amt.toLocaleString(undefined, {minimumFractionDigits:2}) + '</td>' +
+                  '<td><button class="btn btn-sm btn-ghost" title="Delete transaction" onclick="deleteCustomerTransaction(\'' + accountNum.replace(/'/g, "\\'") + '\',' + i + ')"><i class="fas fa-trash"></i></button></td></tr>';
+              }).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--text-secondary)">No transactions</td></tr>') +
+              '</tbody></table></div></div>' +
           '<div class="detail-actions" style="display:flex;gap:10px;margin-top:20px;padding-top:20px;border-top:1px solid var(--border);flex-wrap:wrap">' +
           (foundUser ? '<button class="btn btn-primary btn-sm" onclick="resetCustomerPassword(\'' + foundUser.replace(/'/g, "\\'") + '\')"><i class="fas fa-key"></i> Reset Password</button>' : '') +
           '<button class="btn btn-primary btn-sm" onclick="showAddUser(\'' + accountNum.replace(/'/g, "\\'") + '\')"><i class="fas fa-edit"></i> Edit / Adjust Balance</button>' +
@@ -805,6 +817,29 @@
           '</div>';
       }
       document.getElementById('customerDetailModal')?.classList.add('active');
+    });
+  };
+
+  window.deleteCustomerTransaction = function(account, index) {
+    findCustomerByAccount(account, function(cust) {
+      if (!cust || !cust.transactions || !cust.transactions[index]) { showToast('Transaction not found', 'error'); return; }
+      var t = cust.transactions[index];
+      var amt = parseFloat(t.amount) || 0;
+      var isCredit = t.type === 'credit';
+      var msg = 'Delete this transaction?\n\n' + (t.date || '') + ' - ' + (t.desc || '') + '\nAmount: $' + amt.toFixed(2) +
+        '\n\nThe balance will be adjusted by ' + (isCredit ? '-$' : '+$') + amt.toFixed(2) + ' so the account stays consistent.';
+      if (!confirm(msg)) return;
+      if (cust.accounts && cust.accounts[0]) {
+        var bal = parseFloat(cust.accounts[0].balance) || 0;
+        cust.accounts[0].balance = Math.round((bal + (isCredit ? -amt : amt)) * 100) / 100;
+      }
+      cust.transactions.splice(index, 1);
+      persistCustomer(cust, function(ok) {
+        showToast(ok ? 'Transaction deleted' : 'Deleted locally; cloud sync failed', ok ? 'success' : 'warning');
+        recordAudit('Delete', 'Deleted transaction ' + (t.reference || '') + ' (' + (t.desc || '') + ' $' + amt.toFixed(2) + ') on ' + account);
+        viewCustomerDetail(account);
+        renderUsers();
+      });
     });
   };
 
